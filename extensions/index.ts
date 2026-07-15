@@ -297,7 +297,6 @@ export default function piMonitorExtension(pi: ExtensionAPI) {
 	const monitors = new Map<string, Monitor>();
 	let nextId = 1;
 	let latestCtx: ExtensionContext | undefined;
-	let approvalConfig: ApprovalConfig = { patterns: [], allowHeadless: false, sources: [], warnings: [] };
 
 	function makeId() {
 		return `mon-${nextId++}`;
@@ -336,7 +335,7 @@ export default function piMonitorExtension(pi: ExtensionAPI) {
 		const projectPath = path.join(ctx.cwd, CONFIG_DIR_NAME, APPROVAL_CONFIG_FILENAME);
 		let projectTrusted = false;
 		try {
-			projectTrusted = ctx.isProjectTrusted();
+			projectTrusted = await ctx.isProjectTrusted();
 		} catch {
 			projectTrusted = false;
 		}
@@ -355,14 +354,14 @@ export default function piMonitorExtension(pi: ExtensionAPI) {
 			}
 		}
 
-		approvalConfig = { patterns, allowHeadless, sources, warnings };
+		const config: ApprovalConfig = { patterns, allowHeadless, sources, warnings };
 		if (opts.notify && warnings.length > 0 && ctx.hasUI) {
 			ctx.ui.notify(
 				`pi-event-monitor: ${warnings.length} approval config warning(s). Run /monitor-approvals for details.`,
 				"warning",
 			);
 		}
-		return approvalConfig;
+		return config;
 	}
 
 	function isActive(monitor: Monitor) {
@@ -378,10 +377,17 @@ export default function piMonitorExtension(pi: ExtensionAPI) {
 
 	async function confirmShellMonitorStart(ctx: ExtensionContext, description: string, command: string) {
 		// Re-read config on each start so edits to the JSON take effect without /reload.
-		await loadApprovalConfig(ctx).catch(() => undefined);
-		const headlessAllowed = approvalConfig.allowHeadless || process.env.PI_MONITOR_ALLOW_HEADLESS_SHELL === "1";
+		// The config stays local to this call: a shared variable could race between
+		// concurrent starts or leak patterns from a previously trusted project.
+		const config: ApprovalConfig = await loadApprovalConfig(ctx).catch(() => ({
+			patterns: [],
+			allowHeadless: false,
+			sources: [],
+			warnings: [],
+		}));
+		const headlessAllowed = config.allowHeadless || process.env.PI_MONITOR_ALLOW_HEADLESS_SHELL === "1";
 
-		const matched = matchApprovalPattern(approvalConfig.patterns, command);
+		const matched = matchApprovalPattern(config.patterns, command);
 		if (matched) {
 			if (ctx.hasUI) {
 				ctx.ui.notify(`Monitor auto-approved (matched ${matched.origin}: /${matched.source}/)`, "info");

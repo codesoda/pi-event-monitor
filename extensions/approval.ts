@@ -55,6 +55,12 @@ export function parseApprovalFile(raw: string, origin: string): ParsedApprovalFi
 					warnings.push(`${origin}: ignoring non-string pattern ${JSON.stringify(entry)}`);
 					continue;
 				}
+				// An empty regex matches every string, which would silently
+				// auto-approve every command. Reject rather than compile it.
+				if (entry.trim() === "") {
+					warnings.push(`${origin}: ignoring empty or whitespace-only pattern`);
+					continue;
+				}
 				if (entry.length > MAX_APPROVAL_PATTERN_CHARS) {
 					warnings.push(`${origin}: ignoring pattern longer than ${MAX_APPROVAL_PATTERN_CHARS} chars`);
 					continue;

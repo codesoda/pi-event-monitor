@@ -82,6 +82,14 @@ run("approval: invalid regex is skipped, valid ones survive", () => {
   assert(result.warnings.some((w) => w.includes("invalid regex")), "should warn about invalid regex");
 });
 
+run("approval: empty and whitespace-only patterns are rejected", () => {
+  const result = parseApprovalFile(JSON.stringify({ autoApprove: ["", "   ", "^ok"] }), "test");
+  assert(result.patterns.length === 1, `expected 1 pattern, got ${result.patterns.length}`);
+  assert(result.patterns[0].source === "^ok", "only the non-empty pattern survives");
+  const emptyWarnings = result.warnings.filter((w) => w.includes("empty or whitespace-only"));
+  assert(emptyWarnings.length === 2, `expected 2 empty-pattern warnings, got ${emptyWarnings.length}`);
+});
+
 run("approval: non-array autoApprove and bad allowHeadless warn", () => {
   const result = parseApprovalFile(JSON.stringify({ autoApprove: "nope", allowHeadless: "yes" }), "test");
   assert(result.patterns.length === 0, "no patterns");
