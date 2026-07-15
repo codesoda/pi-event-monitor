@@ -5,8 +5,16 @@ import * as os from "node:os";
 import * as path from "node:path";
 import type { FSWatcher } from "node:fs";
 
-import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { CONFIG_DIR_NAME, getAgentDir, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Type, type Static } from "typebox";
+import {
+	APPROVAL_CONFIG_FILENAME,
+	matchApprovalPattern,
+	parseApprovalFile,
+	type ApprovalConfig,
+	type ApprovalPattern,
+	type ParsedApprovalFile,
+} from "./approval.ts";
 
 type MonitorKind = "shell" | "path";
 type MonitorStatus = "running" | "stopping" | "stopped";
@@ -289,9 +297,72 @@ export default function piMonitorExtension(pi: ExtensionAPI) {
 	const monitors = new Map<string, Monitor>();
 	let nextId = 1;
 	let latestCtx: ExtensionContext | undefined;
+	let approvalConfig: ApprovalConfig = { patterns: [], allowHeadless: false, sources: [], warnings: [] };
 
 	function makeId() {
 		return `mon-${nextId++}`;
+	}
+
+	async function readApprovalFileIfPresent(filePath: string, origin: string): Promise<ParsedApprovalFile & { present: boolean }> {
+		try {
+			const raw = await fsp.readFile(filePath, "utf8");
+			return { present: true, ...parseApprovalFile(raw, origin) };
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException)?.code === "ENOENT") return { present: false, patterns: [], warnings: [] };
+			return {
+				present: false,
+				patterns: [],
+				warnings: [`${origin}: ${error instanceof Error ? error.message : String(error)}`],
+			};
+		}
+	}
+
+	// Load and merge global + project approval config. Global config is always
+	// trusted; project config is only honored when the project is trusted, so a
+	// malicious repo cannot silently auto-approve arbitrary shell commands.
+	async function loadApprovalConfig(ctx: ExtensionContext, opts: { notify?: boolean } = {}): Promise<ApprovalConfig> {
+		const patterns: ApprovalPattern[] = [];
+		const sources: string[] = [];
+		const warnings: string[] = [];
+		let allowHeadless = false;
+
+		const globalPath = path.join(getAgentDir(), APPROVAL_CONFIG_FILENAME);
+		const globalResult = await readApprovalFileIfPresent(globalPath, "global config");
+		patterns.push(...globalResult.patterns);
+		warnings.push(...globalResult.warnings);
+		if (globalResult.present) sources.push(globalPath);
+		if (globalResult.allowHeadless === true) allowHeadless = true;
+
+		const projectPath = path.join(ctx.cwd, CONFIG_DIR_NAME, APPROVAL_CONFIG_FILENAME);
+		let projectTrusted = false;
+		try {
+			projectTrusted = ctx.isProjectTrusted();
+		} catch {
+			projectTrusted = false;
+		}
+		if (projectTrusted) {
+			const projectResult = await readApprovalFileIfPresent(projectPath, "project config");
+			patterns.push(...projectResult.patterns);
+			warnings.push(...projectResult.warnings);
+			if (projectResult.present) sources.push(projectPath);
+			if (projectResult.allowHeadless === true) allowHeadless = true;
+		} else {
+			try {
+				await fsp.access(projectPath);
+				warnings.push(`project config at ${projectPath} ignored because the project is not trusted`);
+			} catch {
+				// No project config file present; nothing to warn about.
+			}
+		}
+
+		approvalConfig = { patterns, allowHeadless, sources, warnings };
+		if (opts.notify && warnings.length > 0 && ctx.hasUI) {
+			ctx.ui.notify(
+				`pi-event-monitor: ${warnings.length} approval config warning(s). Run /monitor-approvals for details.`,
+				"warning",
+			);
+		}
+		return approvalConfig;
 	}
 
 	function isActive(monitor: Monitor) {
@@ -306,6 +377,20 @@ export default function piMonitorExtension(pi: ExtensionAPI) {
 	}
 
 	async function confirmShellMonitorStart(ctx: ExtensionContext, description: string, command: string) {
+		// Re-read config on each start so edits to the JSON take effect without /reload.
+		await loadApprovalConfig(ctx).catch(() => undefined);
+		const headlessAllowed = approvalConfig.allowHeadless || process.env.PI_MONITOR_ALLOW_HEADLESS_SHELL === "1";
+
+		const matched = matchApprovalPattern(approvalConfig.patterns, command);
+		if (matched) {
+			if (ctx.hasUI) {
+				ctx.ui.notify(`Monitor auto-approved (matched ${matched.origin}: /${matched.source}/)`, "info");
+				return true;
+			}
+			// A pattern match alone never bypasses the headless block; require explicit opt-in.
+			return headlessAllowed;
+		}
+
 		if (!ctx.hasUI) return process.env.PI_MONITOR_ALLOW_HEADLESS_SHELL === "1";
 		return ctx.ui.confirm(
 			"Start background shell monitor?",
@@ -688,6 +773,7 @@ export default function piMonitorExtension(pi: ExtensionAPI) {
 
 	pi.on("session_start", async (_event, ctx) => {
 		latestCtx = ctx;
+		await loadApprovalConfig(ctx, { notify: true }).catch(() => undefined);
 		renderStatus(ctx);
 	});
 
@@ -855,6 +941,37 @@ export default function piMonitorExtension(pi: ExtensionAPI) {
 		handler: async (_args, ctx) => {
 			latestCtx = ctx;
 			await showMonitorPanel(ctx);
+		},
+	});
+
+	pi.registerCommand("monitor-approvals", {
+		description: "Show pre-approved monitor command patterns and their config sources",
+		handler: async (_args, ctx) => {
+			latestCtx = ctx;
+			const config = await loadApprovalConfig(ctx, { notify: false });
+			const globalPath = path.join(getAgentDir(), APPROVAL_CONFIG_FILENAME);
+			const projectPath = path.join(ctx.cwd, CONFIG_DIR_NAME, APPROVAL_CONFIG_FILENAME);
+			const lines: string[] = [];
+			if (config.sources.length === 0) {
+				lines.push("No approval config files loaded. Create one to pre-approve monitor commands:");
+				lines.push(`  global:  ${globalPath}`);
+				lines.push(`  project: ${projectPath} (project must be trusted)`);
+			} else {
+				lines.push("Loaded approval config from:");
+				for (const source of config.sources) lines.push(`  ${source}`);
+				lines.push(`Headless auto-approve: ${config.allowHeadless ? "enabled" : "disabled"}`);
+				if (config.patterns.length === 0) {
+					lines.push("No auto-approve patterns defined.");
+				} else {
+					lines.push(`Auto-approve patterns (${config.patterns.length}):`);
+					for (const pattern of config.patterns) lines.push(`  [${pattern.origin}] /${pattern.source}/`);
+				}
+			}
+			if (config.warnings.length > 0) {
+				lines.push("Warnings:");
+				for (const warning of config.warnings) lines.push(`  ${warning}`);
+			}
+			ctx.ui.notify(lines.join("\n"), config.warnings.length > 0 ? "warning" : "info");
 		},
 	});
 

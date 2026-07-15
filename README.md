@@ -104,6 +104,12 @@ Open the monitor details panel.
 
 Stop one monitor or all active monitors.
 
+```text
+/monitor-approvals
+```
+
+Show the pre-approved command patterns, which config files they came from, and any config warnings. See [Pre-approving commands](#pre-approving-commands).
+
 ## Tools available to the agent
 
 - `monitor_start` — run a shell command in the background; stdout lines wake the session.
@@ -214,6 +220,50 @@ Safety defaults:
 ```sh
 PI_MONITOR_ALLOW_HEADLESS_SHELL=1
 ```
+
+### Pre-approving commands
+
+You can skip the confirmation prompt for commands you trust by listing regex
+patterns in a config file. A monitor command whose text matches any pattern is
+auto-approved (you still get a notification that it was auto-approved).
+
+Config is read from two optional locations and merged (global first, then
+project):
+
+| Scope | Path |
+| --- | --- |
+| Global (all projects) | `~/.pi/agent/pi-event-monitor.json` |
+| Project | `<project>/.pi/pi-event-monitor.json` |
+
+Example (`examples/pi-event-monitor.json`):
+
+```json
+{
+  "autoApprove": [
+    "^npm (run )?test\\b",
+    "^npm run dev\\b",
+    "^tail -f ",
+    "^gh (api|pr|run) "
+  ],
+  "allowHeadless": false
+}
+```
+
+- `autoApprove` — array of JavaScript regex strings tested against the exact
+  command string. First match wins.
+- `allowHeadless` — optional. When `true`, matched commands may also start in
+  headless mode (no UI), same as setting `PI_MONITOR_ALLOW_HEADLESS_SHELL=1`.
+  Default `false`: a pattern match alone never bypasses the headless block.
+
+The file is re-read on every monitor start, so edits take effect without
+`/reload`. Run `/monitor-approvals` to see the active patterns, their source
+files, and any config warnings.
+
+**Trust requirement:** the **project** config is only honored when the project
+is trusted (`ctx.isProjectTrusted()`). This prevents a malicious repository from
+dropping a `.pi/pi-event-monitor.json` that silently auto-approves arbitrary
+shell commands. The global config is always honored. Invalid JSON or invalid
+regexes are skipped with a warning and never crash a monitor.
 
 Output handling:
 

@@ -6,6 +6,19 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Added
+
+- Command pre-approval: auto-approve monitor commands matching regex patterns from `~/.pi/agent/pi-event-monitor.json` (global) and `<project>/.pi/pi-event-monitor.json` (project), skipping the confirmation prompt.
+- `/monitor-approvals` command to inspect active patterns, config sources, and warnings.
+- Optional `allowHeadless` config flag to permit matched commands to start in headless mode.
+- Example config at `examples/pi-event-monitor.json` and behavioral tests for approval parsing/matching.
+
+### Security
+
+- Project-local approval config is only honored when the project is trusted (`ctx.isProjectTrusted()`); global config is always honored.
+- Invalid JSON and invalid regexes are skipped with warnings and never crash a monitor start.
+- A pattern match alone never bypasses the headless block; headless auto-approval requires explicit opt-in (`allowHeadless` or `PI_MONITOR_ALLOW_HEADLESS_SHELL=1`).
+
 ## [0.1.0] - 2026-05-08
 
 ### Added

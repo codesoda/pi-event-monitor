@@ -1,0 +1,10 @@
+{
+  "_comment": "Copy to ~/.pi/agent/pi-event-monitor.json (global) or <project>/.pi/pi-event-monitor.json (project, trust required). Commands whose text matches any regex in autoApprove skip the confirmation prompt.",
+  "autoApprove": [
+    "^npm (run )?test\\b",
+    "^npm run dev\\b",
+    "^tail -f ",
+    "^gh (api|pr|run) "
+  ],
+  "allowHeadless": false
+}

@@ -45,6 +45,55 @@ run("security and monitor panel affordances are present", () => {
   }
 });
 
+run("command pre-approval affordances are present", () => {
+  const source = readFileSync(extensionPath, "utf8");
+  for (const required of ["parseApprovalFile", "matchApprovalPattern", "loadApprovalConfig", "isProjectTrusted", "monitor-approvals"]) {
+    if (!source.includes(required)) throw new Error(`missing expected affordance: ${required}`);
+  }
+});
+
 run("npm package dry-run succeeds", () => {
   execFileSync("npm", ["pack", "--dry-run", "--json"], { cwd: root, stdio: "pipe" });
+});
+
+function assert(condition, message) {
+  if (!condition) throw new Error(message);
+}
+
+const { parseApprovalFile, matchApprovalPattern } = await import(resolve(root, "extensions/approval.ts"));
+
+run("approval: parses valid config", () => {
+  const result = parseApprovalFile(JSON.stringify({ autoApprove: ["^npm test", "^tail -f "], allowHeadless: true }), "test");
+  assert(result.warnings.length === 0, `unexpected warnings: ${result.warnings.join(", ")}`);
+  assert(result.patterns.length === 2, `expected 2 patterns, got ${result.patterns.length}`);
+  assert(result.allowHeadless === true, "allowHeadless should be true");
+  assert(result.patterns[0].origin === "test", "origin should be propagated");
+});
+
+run("approval: invalid JSON warns without throwing", () => {
+  const result = parseApprovalFile("{ not json", "global config");
+  assert(result.patterns.length === 0, "no patterns from invalid JSON");
+  assert(result.warnings.some((w) => w.includes("invalid JSON")), "should warn about invalid JSON");
+});
+
+run("approval: invalid regex is skipped, valid ones survive", () => {
+  const result = parseApprovalFile(JSON.stringify({ autoApprove: ["^ok", "(unclosed"] }), "project config");
+  assert(result.patterns.length === 1, `expected 1 valid pattern, got ${result.patterns.length}`);
+  assert(result.warnings.some((w) => w.includes("invalid regex")), "should warn about invalid regex");
+});
+
+run("approval: non-array autoApprove and bad allowHeadless warn", () => {
+  const result = parseApprovalFile(JSON.stringify({ autoApprove: "nope", allowHeadless: "yes" }), "test");
+  assert(result.patterns.length === 0, "no patterns");
+  assert(result.warnings.some((w) => w.includes("autoApprove")), "should warn about autoApprove type");
+  assert(result.warnings.some((w) => w.includes("allowHeadless")), "should warn about allowHeadless type");
+});
+
+run("approval: matchApprovalPattern matches and rejects correctly", () => {
+  const { patterns } = parseApprovalFile(JSON.stringify({ autoApprove: ["^npm (run )?test\\b", "^tail -f "] }), "test");
+  assert(matchApprovalPattern(patterns, "npm test") !== undefined, "npm test should match");
+  assert(matchApprovalPattern(patterns, "npm run test -- --watch") !== undefined, "npm run test should match");
+  assert(matchApprovalPattern(patterns, "tail -f app.log") !== undefined, "tail -f should match");
+  assert(matchApprovalPattern(patterns, "rm -rf /") === undefined, "rm -rf should NOT match");
+  assert(matchApprovalPattern([], "anything") === undefined, "empty patterns match nothing");
 });
